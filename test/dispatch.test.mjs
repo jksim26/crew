@@ -1484,3 +1484,61 @@ test("lucid_dream.remember: a built issue's lesson is saved to shared memory aft
   await runDispatch({ root: tmpRoot(), config: cfg, run: w4.run, runStream: w4.runStream, now: NOW, env, fetchImpl });
   assert.equal(sent.length, 0);
 });
+
+// ---- crew#62: an issue out of its own budget is held, not re-dispatched every tick ----
+const logLines = (root) => fs.readFileSync(path.join(root, ".crew", "dispatch.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+function conflictWorld(labels) {
+  const w = world({ openPrs: [{ number: 12, headRefName: "agent/1-x", url: "u", mergeable: "CONFLICTING" }], issues: [{ number: 1, title: "x", body: "b", labels, url: "u1" }] });
+  const base = w.run;
+  w.run = (cmd, args, o) => {
+    const line = `${cmd} ${args.join(" ")}`;
+    if (line.startsWith("git merge --no-edit")) return { ok: false, code: 1, stdout: "", stderr: "CONFLICT" };
+    if (line.startsWith("git diff --name-only --diff-filter=U")) return { ok: true, code: 0, stdout: "lib/a.js\n", stderr: "" };
+    if (line.startsWith("git rev-parse -q --verify MERGE_HEAD")) return { ok: true, code: 0, stdout: "x", stderr: "" };
+    return base(cmd, args, o);
+  };
+  return w;
+}
+
+test("crew#62: replaying #725 on 11-26 (ready, $0.47 left) over six ticks logs no escalation and starts nothing", async () => {
+  const root = tmpRoot();
+  saveLedger(root, { days: {}, issues: { 1: { cost: 14.5334, attempts: 1, fix_rounds: 3, pr: null, review_keys: [], infra_retries: 2 } } });
+  for (let t = 0; t < 6; t++) {
+    const w = world();
+    const r = await runDispatch({ root, config, run: w.run, runStream: w.runStream, now: new Date(NOW.getTime() + t * 600_000) });
+    assert.equal(r.action, "idle");
+    assert.equal(w.streams.length, 0);
+    assert.ok(!w.calls.some((c) => c.line.includes("--add-label needs-jk")));
+  }
+  const noisy = logLines(root).filter((l) => l.issue === 1 && ["failed", "escalated", "budget"].includes(l.action));
+  assert.ok(noisy.length <= 1, `at most one escalation line, got ${noisy.length}`);
+});
+
+test("crew#62: a conflicting PR out of budget is held with one log line, and no merge round runs on later ticks", async () => {
+  const root = tmpRoot();
+  saveLedger(root, { days: {}, issues: { 1: { cost: 14.8, attempts: 1, fix_rounds: 0, branch: "agent/1-x", pr: 12, last_push_at: "2026-11-08T08:00:00Z", review_keys: [] } } });
+  for (let t = 0; t < 3; t++) {
+    const w = conflictWorld([{ name: "in-review" }]);
+    await runDispatch({ root, config, run: w.run, runStream: w.runStream, now: new Date(NOW.getTime() + t * 600_000) });
+    assert.equal(w.streams.length, 0, `tick ${t}: no model run`);
+    assert.ok(!w.calls.some((c) => c.line.includes("--add-label needs-jk")));
+  }
+  const holds = logLines(root).filter((l) => l.issue === 1 && l.action === "budget");
+  assert.equal(holds.length, 1);
+  assert.equal(holds[0].outcome, "waiting");
+  assert.ok(loadLedger(root).issues[1].budget_hold);
+});
+
+test("crew#62: a hold lifts when the budget changes (PM go-again), so the merge round runs", async () => {
+  const root = tmpRoot();
+  saveLedger(root, { days: {}, issues: { 1: { cost: 14.8, attempts: 1, fix_rounds: 0, branch: "agent/1-x", pr: 12, last_push_at: "2026-11-08T08:00:00Z", review_keys: [] } } });
+  let w = conflictWorld([{ name: "in-review" }]);
+  await runDispatch({ root, config, run: w.run, runStream: w.runStream, now: NOW });
+  assert.equal(w.streams.length, 0);
+  const l = loadLedger(root);
+  l.issues[1].pm_agains = 1; // the PM's go-again lifts the cap to pm_issue_budget_usd
+  saveLedger(root, l);
+  w = conflictWorld([{ name: "in-review" }]);
+  await runDispatch({ root, config, run: w.run, runStream: w.runStream, now: new Date(NOW.getTime() + 600_000) });
+  assert.equal(w.streams.length, 1, "the merge round starts once the budget changed");
+});
