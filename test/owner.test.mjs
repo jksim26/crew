@@ -105,7 +105,7 @@ test("pingOwner: no ask for a red, draft or not-waiting PR; a gate-reserved PR i
 });
 
 test("closeStaleDrafts: closes an agent draft idle 14+ days and blocks its issue; fresh, busy and non-draft stay", () => {
-  const { calls, run } = recorder();
+  const { calls, run } = recorder({ "gh issue view 1 --repo jk/proj --json state": { state: "OPEN" }, "gh issue view 5 --repo jk/proj --json state": { state: "CLOSED" } });
   const now = new Date("2026-12-03T00:00:00Z");
   const old = "2026-11-10T00:00:00Z";
   const ledger = { issues: { 1: { pr: 11 }, 2: { pr: 12 }, 3: { pr: 13 } } };
@@ -114,9 +114,12 @@ test("closeStaleDrafts: closes an agent draft idle 14+ days and blocks its issue
     { number: 12, headRefName: "agent/2-b", isDraft: true, updatedAt: "2026-11-30T00:00:00Z" },
     { number: 13, headRefName: "agent/3-c", isDraft: true, updatedAt: old },
     { number: 14, headRefName: "agent/4-d", isDraft: false, updatedAt: old },
+    { number: 15, headRefName: "agent/5-e", isDraft: true, updatedAt: old }, // its issue is closed: PR closes, issue untouched
   ];
   const closed = closeStaleDrafts({ config, ledger, run, root: tmpRoot(), open, busy: new Set([3]), now });
-  assert.deepEqual(closed, [11]);
+  assert.deepEqual(closed, [11, 15]);
+  assert.ok(!calls.some((c) => c.startsWith("gh issue edit 5")));
+  assert.ok(!calls.some((c) => c.includes("--delete-branch")));
   assert.ok(calls.some((c) => c.startsWith("gh pr close 11 --repo jk/proj")));
   assert.ok(calls.some((c) => c.startsWith("gh issue edit 1 --repo jk/proj --add-label blocked")));
   assert.equal(ledger.issues[1].settled, "closed");
