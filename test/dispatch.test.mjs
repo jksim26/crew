@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildBranch } from "../lib/dispatch.mjs";
-import { runDispatch, slugify, issueFromBranch, prePushHook, agentEnv, agentPermissions, buildTaskPrompt, protectedHits, codexFindings, gateFeedback, retryIssues } from "../lib/dispatch.mjs";
+import { runDispatch, slugify, issueFromBranch, prePushHook, agentEnv, agentPermissions, crewTestMin, withRunnerOnPath, runTests, buildTaskPrompt, protectedHits, codexFindings, gateFeedback, retryIssues } from "../lib/dispatch.mjs";
 import { loadLedger, saveLedger, acquireLock, takeLease } from "../lib/state.mjs";
 import { normalize } from "../lib/config.mjs";
 import { runStreaming } from "../lib/exec.mjs";
@@ -826,7 +826,7 @@ test("the agent gets the capped runner; crew's own full run uses the plain one",
   const w = world();
   await runDispatch({ root, config, run: w.run, runStream: w.runStream, now: NOW });
   const prompt = w.streams[0].o.input;
-  const agentRunner = /run `([^`]+run-tests(?:\.cmd)?) </.exec(prompt)?.[1];
+  const agentRunner = /the full path is (\S+run-tests(?:\.cmd)?)\)/.exec(prompt)?.[1];
   assert.ok(agentRunner && !/[\\/]crew[\\/]run-tests/.test(agentRunner), prompt.slice(0, 300));
   const crewRun = w.calls.find((c) => /run-tests(\.cmd)?/.test(c.line) && !c.line.startsWith("claude"));
   assert.match(crewRun.line, /[\\/]crew[\\/]run-tests/);
@@ -1541,4 +1541,39 @@ test("crew#62: a hold lifts when the budget changes (PM go-again), so the merge 
   w = conflictWorld([{ name: "in-review" }]);
   await runDispatch({ root, config, run: w.run, runStream: w.runStream, now: new Date(NOW.getTime() + 600_000) });
   assert.equal(w.streams.length, 1, "the merge round starts once the budget changed");
+});
+
+test("the worker may run the test runner by bare name, path, MSYS path or quoted (claude-trading-agent #871)", () => {
+  const runner = "C:\\Users\\U\\AppData\\Local\\Temp\\crew-dev-abc\\run-tests.cmd";
+  const p = agentPermissions(config, runner);
+  for (const r of [
+    "Bash(run-tests.cmd:*)", "PowerShell(run-tests.cmd:*)", "PowerShell(& run-tests.cmd:*)", "Bash(./run-tests.cmd:*)",
+    `Bash(${runner}:*)`, "Bash(C:/Users/U/AppData/Local/Temp/crew-dev-abc/run-tests.cmd:*)",
+    "Bash(/c/Users/U/AppData/Local/Temp/crew-dev-abc/run-tests.cmd:*)",
+    `PowerShell(& "${runner}":*)`, `PowerShell(& '${runner}':*)`, `Bash("C:/Users/U/AppData/Local/Temp/crew-dev-abc/run-tests.cmd":*)`,
+  ]) assert.ok(p.allowed.includes(r), r);
+  assert.ok(p.disallowed.includes("Bash(git push:*)"));
+  const prompt = buildTaskPrompt({ config, issue: { number: 3, title: "T", body: "x", url: "u" }, runner });
+  assert.match(prompt, /run `run-tests\.cmd <test file or pytest args>` by that bare name/);
+});
+
+test("the runner's folder goes first on the worker's PATH, whatever the key's case", () => {
+  const runner = path.join(os.tmpdir(), "crew-dev-x", "run-tests.cmd");
+  const dir = path.dirname(runner);
+  assert.equal(withRunnerOnPath({ Path: "A" }, runner).Path, `${dir}${path.delimiter}A`);
+  assert.equal(withRunnerOnPath({ PATH: "B" }, runner).PATH, `${dir}${path.delimiter}B`);
+  assert.equal(withRunnerOnPath({}, runner).PATH, dir);
+  assert.deepEqual(withRunnerOnPath({ PATH: "B" }, null), { PATH: "B" });
+});
+
+test("crew's full test run gets the time the agent left unused, never under 30 min (claude-trading-agent #871)", () => {
+  const caps = { wall_min: 60 };
+  assert.equal(crewTestMin(caps, 0), 90);
+  assert.equal(crewTestMin(caps, 15.5), 74);
+  assert.equal(crewTestMin(caps, 60), 30);
+  assert.equal(crewTestMin(caps, 200), 30);
+  const seen = [];
+  runTests((cmd, args, o) => { seen.push(o.timeoutMs); return { ok: true }; }, "/t/run-tests", "/wt", "linux", 74);
+  runTests((cmd, args, o) => { seen.push(o.timeoutMs); return { ok: true }; }, "/t/run-tests", "/wt", "linux");
+  assert.deepEqual(seen, [74 * 60_000, 30 * 60_000]);
 });
