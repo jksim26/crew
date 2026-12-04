@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildBranch } from "../lib/dispatch.mjs";
-import { runDispatch, slugify, issueFromBranch, prePushHook, agentEnv, agentPermissions, crewTestMin, withRunnerOnPath, runTests, buildTaskPrompt, ownerNotes, protectedHits, codexFindings, gateFeedback, retryIssues } from "../lib/dispatch.mjs";
+import { runDispatch, slugify, issueFromBranch, prePushHook, agentEnv, agentPermissions, crewTestMin, withRunnerOnPath, runTests, testTail, buildTaskPrompt, ownerNotes, protectedHits, codexFindings, gateFeedback, retryIssues } from "../lib/dispatch.mjs";
 import { loadLedger, saveLedger, acquireLock, takeLease } from "../lib/state.mjs";
 import { normalize } from "../lib/config.mjs";
 import { runStreaming } from "../lib/exec.mjs";
@@ -1592,6 +1592,21 @@ test("crew's full test run gets the time the agent left unused, never under 30 m
   runTests((cmd, args, o) => { seen.push(o.timeoutMs); return { ok: true }; }, "/t/run-tests", "/wt", "linux", 74);
   runTests((cmd, args, o) => { seen.push(o.timeoutMs); return { ok: true }; }, "/t/run-tests", "/wt", "linux");
   assert.deepEqual(seen, [74 * 60_000, 30 * 60_000]);
+});
+
+test("crew's test line shows pytest's count, not cleanup noise printed after it (#920)", () => {
+  const out = [
+    "........ [100%]",
+    "======================== 42 passed, 2 skipped in 61.3s ========================",
+    "Exception ignored in atexit callback: <function cleanup_numbered_dir>",
+    '  File "C:\Python313\Lib\pathlib\_local.py", line 515, in stat',
+    "PermissionError: [WinError 5] Access is denied: 'C:\Temp\pytest-of-User\pytest-current'",
+  ].join("\r\n");
+  assert.equal(testTail(out), "42 passed, 2 skipped in 61.3s");
+  assert.equal(testTail("FAILED a.py::t - x\n1 failed, 3 passed in 0.52s"), "1 failed, 3 passed in 0.52s");
+  assert.equal(testTail("a\nb\nc\nd"), "b / c / d");
+  const r = runTests(() => ({ ok: true, stdout: out }), "/t/run-tests", "/wt", "linux");
+  assert.deepEqual(r, { passed: true, timedOut: false, tail: "42 passed, 2 skipped in 61.3s" });
 });
 
 test("ownerNotes: owner comments oldest first, crew's own and others' left out, newest kept when long (claude-trading-agent #802)", () => {
