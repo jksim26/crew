@@ -31,6 +31,7 @@ function world(opts = {}) {
     calls.push({ line, input: o.input, env: o.env, cwd: o.cwd });
     const ok = (stdout = "") => ({ ok: true, code: 0, stdout, stderr: "" });
     if (cmd === "claude") return ok(JSON.stringify(opts.canaryFail ? { type: "result", subtype: "error", is_error: true, result: "Not logged in" } : { type: "result", subtype: "success", is_error: false, result: "ok", total_cost_usd: 0.001 }));
+    if (cmd === "gh" && opts.gh) { const v = opts.gh(line); if (v !== undefined) return ok(v); }
     if (line.startsWith("gh pr list")) return ok(JSON.stringify(opts.openPrs ?? []));
     if (line.startsWith("gh issue list") && line.includes("--label needs-jk")) return ok(JSON.stringify(opts.needsJk ?? []));
     if (line.startsWith("gh issue list")) return ok(JSON.stringify(issues));
@@ -315,6 +316,58 @@ test("the PR gate: carried OPEN findings are fix-round findings; an unparsed BLO
   assert.equal(h.findings.length, 1);
   assert.match(h.findings[0].body, /^The PR gate blocked this PR; its report:\npr-gate \(codex\) head 32db218\nThe door price differs/);
   assert.equal(h.unparsed, null);
+});
+
+test("the PR gate: a reviewer that returned no review is an engine fault, not the owner's queue (#977)", () => {
+  const cfg = normalize({ repo: "jk/proj", owner_login: "jk", gate_comment_prefix: "pr-gate" });
+  const at = (m) => `2026-12-04T13:${m}:00Z`;
+  const claude = { id: 1, author: "jk", at: at("33"), body: "pr-gate (claude) head 50a26ac\n- [P3] a.py:308 nit\nVERDICT: MERGE" };
+  const codex = { id: 2, author: "jk", at: at("34"), body: "pr-gate (codex) head 50a26ac\n\nreview incomplete" };
+  const decision = { id: 3, author: "jk", at: at("35"), body: "pr-gate: NOT merged, back to the builder: codex: not a review ('review incomplete') (head 50a26ac). TIER 1 (both engines)" };
+  const g = gateFeedback(cfg, [claude, codex, decision], null);
+  assert.equal(g.unparsed, null);
+  assert.equal(g.findings.length, 0);
+  assert.match(g.engineFault, /not a review/);
+  // The other engine's real P1 still wins: that is a fix round, not a re-run.
+  const p1 = { ...claude, body: "pr-gate (claude) head 50a26ac\n- [P1] a.py:1 wrong\nVERDICT: BLOCK" };
+  const h = gateFeedback(cfg, [p1, codex, decision], null);
+  assert.equal(h.findings.length, 1);
+  assert.equal(h.engineFault, null);
+});
+
+test("an engine fault re-runs the PR gate once on a new empty-commit head, then goes to the owner with the cause (#977)", async () => {
+  const root = tmpRoot();
+  saveLedger(root, { days: {}, issues: { 1: { cost: 1, attempts: 1, fix_rounds: 0, pr: 12, review_keys: [], last_push_at: "2026-12-04T13:00:00Z" } } });
+  const cfg = normalize({ repo: "jk/proj", owner_login: "jk", test_cmd: "npm test", gate_comment_prefix: "pr-gate" });
+  const fault = (head, m) => [
+    { id: 10 + m, user: { login: "jk" }, created_at: `2026-12-04T13:${m}:00Z`, body: `pr-gate (codex) head ${head}
+
+review incomplete` },
+    { id: 20 + m, user: { login: "jk" }, created_at: `2026-12-04T13:${m}:30Z`, body: `pr-gate: NOT merged, back to the builder: codex: not a review ('review incomplete') (head ${head}).` },
+  ];
+  const api = (line) => {
+    if (line.startsWith("gh api repos/jk/proj/git/commits/50a26ac")) return JSON.stringify({ sha: "tree1" });
+    if (line.startsWith("gh api -X POST repos/jk/proj/git/commits")) return JSON.stringify({ sha: "beef123" });
+    return undefined;
+  };
+  const w = world({ openPrs: [{ number: 12, headRefName: "agent/1-x", headRefOid: "50a26ac", url: "u" }], issueComments: fault("50a26ac", 33), issues: [], gh: api });
+  await runDispatch({ root, config: cfg, run: w.run, runStream: w.runStream, now: NOW });
+  const lines = w.calls.map((c) => c.line);
+  const post = lines.find((l) => l.startsWith("gh api -X POST repos/jk/proj/git/commits"));
+  assert.ok(post && post.includes("tree=tree1") && post.includes("parents[]=50a26ac"), "an empty commit on the same tree");
+  assert.ok(lines.includes("gh api -X PATCH repos/jk/proj/git/refs/heads/agent/1-x -f sha=beef123 -F force=false"), "fast-forward only");
+  assert.ok(!lines.some((l) => l.includes("--add-label needs-jk")));
+  assert.equal(w.streams.length, 0);
+  const e = loadLedger(root).issues[1];
+  assert.deepEqual(e.gate_retry, { head: "beef123", count: 1 });
+  // The same fault again on the re-run head: now the owner hears of it, named as a gate-run fault.
+  saveLedger(root, { days: {}, issues: { 1: { ...e, last_push_at: "2026-12-04T13:00:00Z" } } });
+  const w2 = world({ openPrs: [{ number: 12, headRefName: "agent/1-x", headRefOid: "beef123", url: "u" }], issueComments: fault("beef123", 50), issues: [], gh: api });
+  await runDispatch({ root, config: cfg, run: w2.run, runStream: w2.runStream, now: NOW });
+  const l2 = w2.calls.map((c) => c.line);
+  assert.ok(!l2.some((l) => l.startsWith("gh api -X POST")), "one re-run per fault");
+  assert.ok(l2.some((l) => l.includes("--add-label needs-jk")));
+  assert.ok(w2.calls.some((c) => /gate-run fault/.test(`${c.line} ${c.input ?? ""}`)));
 });
 
 test("CI failures and crew's own drafts start repair rounds, one per head; needs-jk PRs are left alone", async () => {
