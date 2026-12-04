@@ -175,6 +175,22 @@ test("plain checks: lock, lease, budget, WIP, idle - no model call", async () =>
   assert.equal(w.streams.length, 0);
 });
 
+test("WIP cap: a PR whose issue is closed does not count toward it", async () => {
+  const openPrs = [{ number: 5, headRefName: "agent/7-x", url: "u" }, { number: 6, headRefName: "agent/8-y", url: "u" }];
+  // Both issues open: the cap of 2 is full.
+  let w = world({ openPrs });
+  assert.equal((await runDispatch({ root: tmpRoot(), config, run: w.run, runStream: w.runStream, now: NOW, dryRun: true })).action, "wip");
+  // #8 closed: its leftover PR #6 no longer holds a place, so the ready issue is taken.
+  w = world({ openPrs, issueStates: { 8: "CLOSED" } });
+  const r = await runDispatch({ root: tmpRoot(), config, run: w.run, runStream: w.runStream, now: NOW, dryRun: true });
+  assert.equal(r.action, "built");
+  assert.equal(r.issue, 1);
+  // Under the cap, no issue state is looked up at all.
+  w = world({ openPrs: [openPrs[0]], issueStates: { 7: "CLOSED" } });
+  await runDispatch({ root: tmpRoot(), config: { ...config, wip_cap: 5 }, run: w.run, runStream: w.runStream, now: NOW, dryRun: true });
+  assert.ok(!w.calls.some((c) => c.line.endsWith("--json state")));
+});
+
 test("an issue whose attempts are used up is skipped", async () => {
   const root = tmpRoot();
   saveLedger(root, { days: {}, issues: { 1: { cost: 1, attempts: 2, fix_rounds: 0, review_keys: [] } } });
