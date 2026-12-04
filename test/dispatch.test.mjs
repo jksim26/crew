@@ -576,11 +576,33 @@ test("writeTestRunner: a plain script per platform that forwards extra args", as
   const { writeTestRunner } = await import("../lib/dispatch.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-runner-"));
   const sh = writeTestRunner(dir, "npm test --", "darwin");
-  assert.equal(fs.readFileSync(sh, "utf8"), '#!/bin/sh\nexec npm test -- "$@"\n');
+  const tmpFwd = path.join(dir, "pytest-tmp").split("\\").join("/");
+  assert.equal(fs.readFileSync(sh, "utf8"), `#!/bin/sh\nexport PYTEST_ADDOPTS="--basetemp='${tmpFwd}' \${PYTEST_ADDOPTS:-}"\nexec npm test -- "$@"\n`);
   const cmd = writeTestRunner(dir, '"X:\\a b\\py.exe" -m pytest -q', "win32");
   assert.ok(cmd.endsWith("run-tests.cmd"));
-  assert.equal(fs.readFileSync(cmd, "utf8"), '@echo off\r\n"X:\\a b\\py.exe" -m pytest -q %*\r\n');
+  assert.equal(fs.readFileSync(cmd, "utf8"), `@echo off\r\nset "PYTEST_ADDOPTS=--basetemp="${tmpFwd}" %PYTEST_ADDOPTS%"\r\n"X:\\a b\\py.exe" -m pytest -q %*\r\n`);
   assert.equal(writeTestRunner(dir, null), null);
+});
+
+test("runner: each run gets its own pytest basetemp, ahead of any PYTEST_ADDOPTS already set (#899)", async () => {
+  const { writeTestRunner } = await import("../lib/dispatch.mjs");
+  const { run } = await import("../lib/exec.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-runner-"));
+  const out = path.join(dir, "seen.txt");
+  const r = writeTestRunner(dir, `"${process.execPath}" -e "require('fs').writeFileSync(process.argv[1], process.env.PYTEST_ADDOPTS)"`);
+  const env = { ...process.env, PYTEST_ADDOPTS: "-p no:cacheprovider" };
+  if (process.platform === "win32") run("cmd", ["/d", "/s", "/c", `""${r}" "${out}""`], { cwd: dir, env, verbatim: true });
+  else run(r, [out], { cwd: dir, env });
+  const seen = fs.readFileSync(out, "utf8").trim();
+  assert.ok(seen.startsWith("--basetemp="), seen);
+  assert.ok(seen.includes(path.join(dir, "pytest-tmp").split("\\").join("/")), seen);
+  assert.ok(seen.endsWith("-p no:cacheprovider"), seen);
+  assert.ok(!seen.includes("\\"), "no backslashes: pytest splits PYTEST_ADDOPTS with shlex");
+});
+
+test("permissions: the worker may hash files, read-only (#899)", () => {
+  const p = agentPermissions(normalize({ repo: "a/b", owner_login: "a" }));
+  for (const r of ["Bash(certutil -hashfile:*)", "Bash(sha256sum:*)", "Bash(git hash-object:*)", "PowerShell(Get-FileHash:*)"]) assert.ok(p.allowed.includes(r), r);
 });
 
 test("windows: crew's own test run really executes the runner script", { skip: process.platform !== "win32" }, async () => {
