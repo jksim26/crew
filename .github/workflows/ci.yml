@@ -33,4 +33,4 @@ jobs:
       - name: Version check
         run: node scripts/check-version.mjs ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
       - name: Validate plugin
-        run: npx -y @anthropic-ai/claude-code plugin validate --strict .
+        run: node scripts/validate-plugin.mjs
