@@ -104,7 +104,12 @@ entries come from a fixed list of build/test tools and their build/test subcomma
 `lib/config.mjs`) and each is granted as that EXACT command, so write the flags you need into the entry
 (`"cargo test --manifest-path rust/Cargo.toml"`). Package runners, `npm run` without a script name, and any flag
 outside a short allowlist (`-q`, `--release`, `--check`, `--manifest-path <relative Cargo.toml>`, ...) are refused. A waiting
-issue shows as skipped, with the PR or issue it waits for.
+issue shows as skipped, with the PR or issue it waits for. On an issue labelled `research` (change with
+`"analysis_labels"`), the dev worker also gets `run-py <script.py> [args]` to run its own Python analysis
+scripts with the test command's interpreter (or `"analysis_python"`); `-m`, `-c` and scripts under
+`trading/` are refused. That is a guard rail, not a sandbox. Every worker may hash files read-only
+(`certutil -hashfile`, `Get-FileHash`, `sha256sum`, `git hash-object`), and each test run gets its own
+pytest `--basetemp`.
 
 `watch` is the usual way to run dev. Every 10 minutes it does the plain checks (lock, lease,
 budget, WIP cap, queue). It wakes the model only when an issue is `ready` or a review needs a fix.

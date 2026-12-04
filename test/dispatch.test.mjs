@@ -576,11 +576,33 @@ test("writeTestRunner: a plain script per platform that forwards extra args", as
   const { writeTestRunner } = await import("../lib/dispatch.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-runner-"));
   const sh = writeTestRunner(dir, "npm test --", "darwin");
-  assert.equal(fs.readFileSync(sh, "utf8"), '#!/bin/sh\nexec npm test -- "$@"\n');
+  const tmpFwd = path.join(dir, "pytest-tmp").split("\\").join("/");
+  assert.equal(fs.readFileSync(sh, "utf8"), `#!/bin/sh\nexport PYTEST_ADDOPTS="--basetemp='${tmpFwd}' \${PYTEST_ADDOPTS:-}"\nexec npm test -- "$@"\n`);
   const cmd = writeTestRunner(dir, '"X:\\a b\\py.exe" -m pytest -q', "win32");
   assert.ok(cmd.endsWith("run-tests.cmd"));
-  assert.equal(fs.readFileSync(cmd, "utf8"), '@echo off\r\n"X:\\a b\\py.exe" -m pytest -q %*\r\n');
+  assert.equal(fs.readFileSync(cmd, "utf8"), `@echo off\r\nset "PYTEST_ADDOPTS=--basetemp="${tmpFwd}" %PYTEST_ADDOPTS%"\r\n"X:\\a b\\py.exe" -m pytest -q %*\r\n`);
   assert.equal(writeTestRunner(dir, null), null);
+});
+
+test("runner: each run gets its own pytest basetemp, ahead of any PYTEST_ADDOPTS already set (#899)", async () => {
+  const { writeTestRunner } = await import("../lib/dispatch.mjs");
+  const { run } = await import("../lib/exec.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-runner-"));
+  const out = path.join(dir, "seen.txt");
+  const r = writeTestRunner(dir, `"${process.execPath}" -e "require('fs').writeFileSync(process.argv[1], process.env.PYTEST_ADDOPTS)"`);
+  const env = { ...process.env, PYTEST_ADDOPTS: "-p no:cacheprovider" };
+  if (process.platform === "win32") run("cmd", ["/d", "/s", "/c", `""${r}" "${out}""`], { cwd: dir, env, verbatim: true });
+  else run(r, [out], { cwd: dir, env });
+  const seen = fs.readFileSync(out, "utf8").trim();
+  assert.ok(seen.startsWith("--basetemp="), seen);
+  assert.ok(seen.includes(path.join(dir, "pytest-tmp").split("\\").join("/")), seen);
+  assert.ok(seen.endsWith("-p no:cacheprovider"), seen);
+  assert.ok(!seen.includes("\\"), "no backslashes: pytest splits PYTEST_ADDOPTS with shlex");
+});
+
+test("permissions: the worker may hash files, read-only (#899)", () => {
+  const p = agentPermissions(normalize({ repo: "a/b", owner_login: "a" }));
+  for (const r of ["Bash(certutil -hashfile:*)", "Bash(sha256sum:*)", "Bash(git hash-object:*)", "PowerShell(Get-FileHash:*)"]) assert.ok(p.allowed.includes(r), r);
 });
 
 test("windows: crew's own test run really executes the runner script", { skip: process.platform !== "win32" }, async () => {
@@ -1642,4 +1664,52 @@ test("a build's prompt includes the owner's comments on the issue", async () => 
   const r = await runDispatch({ root, config, run: w.run, runStream: w.runStream, now: NOW, env: { PATH: "/bin" } });
   assert.equal(r.action, "built");
   assert.match(w.streams[0].o.input, /<owner-comments>[\s\S]*Re-scoped: use slugify[\s\S]*<\/owner-comments>/);
+});
+
+test("research issues: run-py runs the worker's .py script and refuses -m, -c and trading/ (#899)", async () => {
+  const { writePyRunner, analysisPython, wantsAnalysis } = await import("../lib/dispatch.mjs");
+  const { run } = await import("../lib/exec.mjs");
+  const cfg = normalize({ repo: "a/b", owner_login: "a", test_cmd: '"X:\\a b\\.venv\\Scripts\\python.exe" "X:\\a b\\scripts\\crew_pytest.py" -q' });
+  assert.equal(analysisPython(cfg), '"X:\\a b\\.venv\\Scripts\\python.exe"');
+  assert.equal(analysisPython(normalize({ repo: "a/b", owner_login: "a", test_cmd: "npm test" })), null);
+  assert.equal(analysisPython({ ...cfg, analysis_python: "/v/bin/python3" }), "/v/bin/python3");
+  assert.equal(wantsAnalysis(cfg, { labels: [{ name: "ready" }, { name: "research" }] }), true);
+  assert.equal(wantsAnalysis(cfg, { labels: [{ name: "ready" }] }), false);
+  assert.equal(wantsAnalysis({ ...cfg, analysis_labels: ["report"] }, { labels: ["report"] }), true);
+
+  // node stands in for Python: it runs a .py file as a script.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-py-"));
+  fs.writeFileSync(path.join(dir, "an.py"), "console.log('ARGS', process.argv.slice(2).join('|'))");
+  fs.mkdirSync(path.join(dir, "trading"));
+  fs.writeFileSync(path.join(dir, "trading", "x.py"), "console.log('RAN')");
+  const r = writePyRunner(path.join(dir, "py"), `"${process.execPath}"`, process.platform, { capMin: 1 });
+  const go = (...a) => process.platform === "win32"
+    ? run("cmd", ["/d", "/s", "/c", `""${r}" ${a.join(" ")}"`], { cwd: dir, verbatim: true })
+    : run(r, a, { cwd: dir });
+  const ok = go("an.py", "1", "two");
+  assert.equal(ok.code, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /ARGS 1\|two/);
+  for (const bad of [["-m", "trading"], ["-c", "print(1)"], ["notes.txt"], [path.join("trading", "x.py")], ["./trading/x.py"]]) {
+    const t = go(...bad);
+    assert.equal(t.code, 2, bad.join(" "));
+    assert.doesNotMatch(t.stdout, /RAN/);
+  }
+  assert.equal(writePyRunner(dir, null), null);
+});
+
+test("research issues: the worker may call run-py and is told how; others are not (#899)", () => {
+  const runner = "C:\\T\\crew-dev-abc\\run-tests.cmd";
+  const py = "C:\\T\\crew-dev-abc\\py\\run-py.cmd";
+  const p = agentPermissions(config, runner, py);
+  for (const r of ["Bash(run-py.cmd:*)", "PowerShell(run-py.cmd:*)", `Bash(${py}:*)`]) assert.ok(p.allowed.includes(r), r);
+  assert.ok(!agentPermissions(config, runner).allowed.some((r) => r.includes("run-py")));
+  const issue = { number: 3, title: "T", body: "x", url: "u" };
+  assert.match(buildTaskPrompt({ config, issue, runner, pyRunner: py }), /run-py\.cmd <your_script\.py> \[args\]/);
+  assert.doesNotMatch(buildTaskPrompt({ config, issue, runner }), /run-py/);
+});
+
+test("config: analysis_labels must be a list of labels; analysis_python takes a per-OS command", () => {
+  assert.throws(() => normalize({ repo: "a/b", owner_login: "a", analysis_labels: "research" }), /analysis_labels/);
+  assert.deepEqual(normalize({ repo: "a/b", owner_login: "a" }).analysis_labels, ["research"]);
+  assert.doesNotThrow(() => normalize({ repo: "a/b", owner_login: "a", analysis_python: { win32: "${root}\\.venv\\Scripts\\python.exe" } }));
 });
