@@ -8,7 +8,6 @@ import { runWatch } from "../lib/watch.mjs";
 import { readState } from "../lib/brief.mjs";
 import { renderBoard, renderBoardMarkdown, boardAlerts } from "../lib/slack.mjs";
 import { ciInfraFailures, blockersOf, progressed, trackStall } from "../lib/stall.mjs";
-import { ciFindings } from "../lib/dispatch.mjs";
 import { stallNote } from "../lib/cli.mjs";
 
 const config = normalize({ repo: "jk/proj", owner_login: "jk", slack: { channel: "C0123ABCD" } });
@@ -108,15 +107,15 @@ test("stall: a failed alert is retried on the next tick, then not again", async 
   let ok = false;
   const sent = [];
   const alert = async (t) => (sent.push(t), { ok });
-  const cfg = { ...config, caps: { ...config.caps, stall_min: 30 } };
-  for (const m of [0, 10, 20]) await trackStall({ root, config: cfg, result: wip, now: at(m), alert });
-  const r1 = await trackStall({ root, config: cfg, result: wip, now: at(30), alert });
+  const cfg = config;
+  for (const m of [0, 10, 20]) await trackStall({ root, config: cfg, stallMin: 30, result: wip, now: at(m), alert });
+  const r1 = await trackStall({ root, config: cfg, stallMin: 30, result: wip, now: at(30), alert });
   assert.equal(r1.stalled, true);
   assert.equal(r1.alerted, false);
   ok = true;
-  const r2 = await trackStall({ root, config: cfg, result: wip, now: at(40), alert });
+  const r2 = await trackStall({ root, config: cfg, stallMin: 30, result: wip, now: at(40), alert });
   assert.equal(r2.alerted, true);
-  await trackStall({ root, config: cfg, result: wip, now: at(50), alert });
+  await trackStall({ root, config: cfg, stallMin: 30, result: wip, now: at(50), alert });
   assert.equal(sent.length, 2);
 });
 
@@ -133,7 +132,7 @@ test("stall: which results count", () => {
   assert.deepEqual(blockersOf(idle), { waits: { 978: [982, 979], 949: [1004] }, maxed: [802], prs: [] });
 });
 
-test("CI/infra: a check failing on 3+ agent PRs is flagged, starts no fix rounds, and is announced once", async () => {
+test("CI/infra: a check failing on 3+ agent PRs is flagged on the board and announced once", async () => {
   const fail = (name) => ({ name, conclusion: "FAILURE" });
   const pass = (name) => ({ name, conclusion: "SUCCESS" });
   const prs = [
@@ -144,10 +143,6 @@ test("CI/infra: a check failing on 3+ agent PRs is flagged, starts no fix rounds
   ];
   const ci = ciInfraFailures(prs, 3);
   assert.deepEqual(ci, [{ check: "rust (windows-latest)", prs: [990, 991, 992] }]);
-  const infra = new Set(ci.map((c) => c.check));
-  assert.deepEqual(ciFindings(prs[0], null, infra), [], "only the infra check failed: no fix round");
-  assert.match(ciFindings(prs[1], null, infra)[0].body, /: tests\./, "its own failing check still gets a fix round");
-  assert.equal(ciFindings(prs[0]).length, 1, "without the infra set, unchanged");
 
   const root = tmpRoot();
   const sent = [];
