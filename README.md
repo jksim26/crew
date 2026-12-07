@@ -121,6 +121,14 @@ the same line is not repeated within 6 hours. `dispatch --at ...` still works fo
 To keep the dev worker off the subscription while other jobs need it, set local-time windows:
 `"dispatch_hours": ["14:00-19:45"]`. Outside them `watch` only refreshes the board.
 
+**Stall watch:** a quiet crew is loud. When ticks inside dispatch hours start no dev worker (idle,
+WIP cap, all slots full, the day's budget, a failed login) for `caps.stall_min` minutes (120), the
+board opens with a STALLED banner and why (the PRs holding ready issues, issues out of attempts),
+the tick line in `watch.log` says STALLED, and one alert @mentions the commanders in the channel. A
+worker starting clears it with one all-clear line. Time outside dispatch hours does not count.
+When the same CI check fails on `caps.ci_infra_prs` (3) or more open agent PRs, crew calls it a
+CI/infra failure: the board flags it, the channel hears it once, and no fix round is spent on it.
+
 - **macOS:** a launchd user agent in `~/Library/LaunchAgents`.
 - **Windows:** a Task Scheduler task under `\crew\`, using S4U, Limited, `IgnoreNew` and an
   explicit execution limit.
@@ -360,7 +368,7 @@ overwrite each other.
   "wip_cap": 2,
   "caps": { "max_turns": 60, "max_budget_usd": 5, "wall_min": 40, "idle_min": 10,
             "issue_budget_usd": 15, "issue_attempts": 2, "fix_rounds": 3, "daily_budget_usd": 25,
-            "pm_agains": 2, "pm_issue_budget_usd": 30 },
+            "pm_agains": 2, "pm_issue_budget_usd": 30, "stall_min": 120, "ci_infra_prs": 3 },
   "stuck": "pm",
   "brief": { "sources": ["docs/log.md"], "deliver": "pr" },
   "roles": ["trade", { "name": "ops", "memory": "docs/roles/ops.md" }],
