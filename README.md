@@ -121,6 +121,14 @@ the same line is not repeated within 6 hours. `dispatch --at ...` still works fo
 To keep the dev worker off the subscription while other jobs need it, set local-time windows:
 `"dispatch_hours": ["14:00-19:45"]`. Outside them `watch` only refreshes the board.
 
+**Stall watch:** a quiet crew is loud. When ticks inside dispatch hours start no dev worker (idle,
+WIP cap, all slots full, the day's budget, a failed login) for 2 hours, the
+board opens with a STALLED banner and why (the PRs holding ready issues, issues out of attempts),
+the tick line in `watch.log` says STALLED, and one alert @mentions the commanders in the channel. A
+worker starting clears it with one all-clear line. Time outside dispatch hours does not count.
+When the same CI check fails on 3 or more open agent PRs, crew calls it a CI/infra failure: the
+board flags it and the channel hears it once.
+
 - **macOS:** a launchd user agent in `~/Library/LaunchAgents`.
 - **Windows:** a Task Scheduler task under `\crew\`, using S4U, Limited, `IgnoreNew` and an
   explicit execution limit.
