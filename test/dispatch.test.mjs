@@ -575,6 +575,74 @@ test("cargo allow_bash entries also run against a crate in a subfolder, in Bash 
   assert.doesNotMatch(buildTaskPrompt({ config: normalize({ repo: "a/b", owner_login: "a" }), issue: { number: 3, title: "T", body: "x", url: "u" } }), /Build\/check commands/);
 });
 
+test("cargo in a nested workspace: rust/rt/Cargo.toml is found and each member gets an exact -p form (#1014)", async () => {
+  const { cargoManifests, cargoPackages, allowBashCommands, compactCommands } = await import("../lib/dispatch.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crew-cargo-rt-"));
+  const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
+  put("rust/Cargo.toml", `[workspace]
+resolver = "3"
+members = ["trading_core"]
+`);
+  put("rust/trading_core/Cargo.toml", `[package]
+name = "trading_core"
+`);
+  put("rust/rt/Cargo.toml", `# note
+[workspace]
+resolver = "3"
+members = [
+    "rt_types",
+    "rt_chart", # charts
+    "rt_bin",
+    "glob/*",
+]
+
+[workspace.package]
+edition = "2024"
+`);
+  put("rust/rt/rt_types/Cargo.toml", `[package]
+name = "rt_types"
+`);
+  put("rust/rt/rt_chart/Cargo.toml", `[package]
+name = "rt_chart"
+
+[dependencies]
+name_dep = "1"
+`);
+  put("rust/rt/rt_bin/Cargo.toml", `[package]
+name = "rt_bin"
+
+[[bin]]
+name = "rt"
+`);
+  put("rust/target/x/Cargo.toml", "");
+  const manifests = cargoManifests(dir);
+  assert.deepEqual(manifests, ["rust/Cargo.toml", "rust/rt/Cargo.toml"]);   // trading_core is a member, not listed alone
+  const packages = cargoPackages(dir, manifests);
+  assert.deepEqual(packages, { "rust/Cargo.toml": ["trading_core"], "rust/rt/Cargo.toml": ["rt_bin", "rt_chart", "rt_types"] });
+
+  const cfg = normalize({ repo: "a/b", owner_login: "a", allow_bash: ["cargo test", "cargo clippy", "cargo fmt"] });
+  const cmds = allowBashCommands(cfg, manifests, packages);
+  for (const c of ["cargo test --manifest-path rust/rt/Cargo.toml -p rt_chart", "cargo test --manifest-path rust/rt/Cargo.toml",
+    "cargo clippy --manifest-path rust/rt/Cargo.toml -p rt_bin", "cargo fmt --manifest-path rust/rt/Cargo.toml --check",
+    "cargo test --manifest-path rust/Cargo.toml -p trading_core"]) assert.ok(cmds.includes(c), c);
+  assert.ok(!cmds.some((c) => / -p rt( |$)/.test(c)), "a [[bin]] name is not a package");
+  for (const c of cmds) assert.ok(allowBashOk(c), `generated command must itself validate: ${c}`);
+
+  const p = agentPermissions(cfg, null, null, manifests, packages);
+  const c = "cargo test --manifest-path rust/rt/Cargo.toml -p rt_chart";
+  assert.ok(p.allowed.includes(`Bash(${c})`) && p.allowed.includes(`PowerShell(${c})`) && !p.allowed.includes(`Bash(${c}:*)`));
+
+  assert.ok(compactCommands(cmds).includes("`cargo test --manifest-path rust/rt/Cargo.toml -p <crate>` (crate one of: rt_bin, rt_chart, rt_types)"));
+  const prompt = buildTaskPrompt({ config: cfg, issue: { number: 3, title: "T", body: "x", url: "u" }, manifests, packages });
+  assert.match(prompt, /`cargo test --manifest-path rust\/rt\/Cargo\.toml -p <crate>` \(crate one of: rt_bin, rt_chart, rt_types\)/);
+});
+
+test("allow_bash accepts cargo -p <crate> with one plain crate name only", () => {
+  assert.ok(allowBashOk("cargo test --manifest-path rust/rt/Cargo.toml -p rt_chart"));
+  assert.ok(allowBashOk("cargo test --package rt_chart"));
+  for (const bad of ["cargo test -p", "cargo test -p ../x", "cargo test -p a/b", "cargo test -p --config", "cargo test -p -Zx"]) assert.ok(!allowBashOk(bad), bad);
+});
+
 test("reconcile closes the issue of a merged agent PR and blocks one closed unmerged", async () => {
   const { reconcile } = await import("../lib/dispatch.mjs");
   const root = tmpRoot();
