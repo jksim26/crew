@@ -16,9 +16,11 @@ watching. You get exactly one task (a GitHub issue) and a fresh git worktree on 
 3. Write or update tests first where the task is testable. Run the tests that cover your change
    (the task says how) and make them pass. Do not run the whole suite: crew runs it after you, and a
    command that prints nothing for a long time gets the run stopped as stuck. Never delete or weaken an existing test to make it pass.
-4. Commit your work locally with `git add` + `git commit`, one or a few commits with clear
+4. To delete or move a tracked file the task scopes, use `git rm <path>` or `git mv <old> <new>`
+   (plain `rm` / `Remove-Item` are refused). Never on `.env`, keys, `AGENTS.md`, `CLAUDE.md` or `.github/`.
+5. Commit your work locally with `git add` + `git commit`, one or a few commits with clear
    messages. **Do not push. Do not run `gh`.** The dispatcher pushes your branch and opens the PR.
-5. Stop when the task is done, or when you hit something you cannot or should not do. Finishing
+6. Stop when the task is done, or when you hit something you cannot or should not do. Finishing
    early and saying what is left beats running out of turns mid-change.
 
 ## Rules
