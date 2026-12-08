@@ -108,7 +108,9 @@ issue shows as skipped, with the PR or issue it waits for. On an issue labelled 
 `"analysis_labels"`), the dev worker also gets `run-py <script.py> [args]` to run its own Python analysis
 scripts with the test command's interpreter (or `"analysis_python"`); `-m`, `-c` and scripts under
 `trading/` are refused. That is a guard rail, not a sandbox. Every worker may hash files read-only
-(`certutil -hashfile`, `Get-FileHash`, `sha256sum`, `git hash-object`), and each test run gets its own
+(`certutil -hashfile`, `Get-FileHash`, `sha256sum`, `git hash-object`), may delete or move tracked files
+with `git rm` / `git mv` (never a path naming `.env`, a key, `AGENTS.md`, `CLAUDE.md`, `.github` or
+`.claude`; a deleted protected path still makes the PR a protected hit), and each test run gets its own
 pytest `--basetemp`.
 
 `watch` is the usual way to run dev. Every 10 minutes it does the plain checks (lock, lease,

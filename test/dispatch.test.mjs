@@ -1898,3 +1898,18 @@ test("config: analysis_labels must be a list of labels; analysis_python takes a 
   assert.deepEqual(normalize({ repo: "a/b", owner_login: "a" }).analysis_labels, ["research"]);
   assert.doesNotThrow(() => normalize({ repo: "a/b", owner_login: "a", analysis_python: { win32: "${root}\\.venv\\Scripts\\python.exe" } }));
 });
+
+test("permissions: the worker may git rm / git mv tracked files, never secrets, agent rules or CI (claude-trading-agent #1018)", () => {
+  const p = agentPermissions(normalize({ repo: "a/b", owner_login: "a" }));
+  for (const r of ["Bash(git rm:*)", "Bash(git mv:*)", "PowerShell(git rm:*)", "PowerShell(git mv:*)"]) assert.ok(p.allowed.includes(r), r);
+  for (const g of [".env", "AGENTS.md", "CLAUDE.md", ".github", ".claude", ".pem", ".key"])
+    for (const t of ["Bash", "PowerShell"]) for (const v of ["rm", "mv"]) assert.ok(p.disallowed.includes(`${t}(git ${v} *${g}*)`), `${t} git ${v} ${g}`);
+  // Plain deletes stay unlisted: only git rm, whose change is staged and shows in the branch diff.
+  assert.ok(!p.allowed.some((x) => /^(Bash\(rm|PowerShell\(Remove-Item|Bash\(del)/.test(x)));
+  assert.ok(p.disallowed.includes("Bash(rm -rf:*)"));
+});
+
+test("a git rm of a protected file still shows as a protected hit in the branch diff (#1018)", () => {
+  const config = normalize({ repo: "a/b", owner_login: "a", protected_paths: ["trading/monitor/run_*.bat", "AGENTS.md"] });
+  assert.deepEqual(protectedHits(config, ["trading/monitor/run_watch.bat", "scripts/new_runner.py"], () => { throw new Error("no cmd"); }), ["trading/monitor/run_watch.bat"]);
+});
