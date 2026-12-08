@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { buildBranch } from "../lib/dispatch.mjs";
 import { runDispatch, slugify, issueFromBranch, prePushHook, agentEnv, agentPermissions, crewTestMin, withRunnerOnPath, runTests, testTail, buildTaskPrompt, ownerNotes, protectedHits, codexFindings, gateFeedback, retryIssues } from "../lib/dispatch.mjs";
-import { loadLedger, saveLedger, acquireLock, takeLease } from "../lib/state.mjs";
+import { loadLedger, saveLedger, acquireLock, takeLease, setPause, clearPause, pausedNote } from "../lib/state.mjs";
 import { normalize, allowBashOk } from "../lib/config.mjs";
 import { runStreaming } from "../lib/exec.mjs";
 
@@ -205,6 +205,22 @@ test("plain checks: lock, lease, budget, WIP, idle - no model call", async () =>
   w = world({ issues: [] });
   assert.equal((await runDispatch({ root, config, run: w.run, runStream: w.runStream, now: NOW })).action, "idle");
   assert.equal(w.streams.length, 0);
+});
+
+test("pause: no dev worker starts until switched off, and it never expires", async () => {
+  const root = tmpRoot();
+  const w = world();
+  assert.equal(pausedNote(root), null);
+  setPause(root, "owner builds issues himself");
+  // Even a day later the pause holds (the lease would have expired).
+  const later = new Date(NOW.getTime() + 24 * 3600_000);
+  const r = await runDispatch({ root, config, run: w.run, runStream: w.runStream, now: later });
+  assert.equal(r.action, "paused");
+  assert.match(r.why, /owner builds issues himself/);
+  assert.equal(w.streams.length, 0);
+  clearPause(root);
+  assert.equal(pausedNote(root), null);
+  assert.notEqual((await runDispatch({ root, config, run: w.run, runStream: w.runStream, now: NOW, dryRun: true })).action, "paused");
 });
 
 test("WIP cap: a PR whose issue is closed does not count toward it", async () => {

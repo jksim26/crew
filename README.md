@@ -121,6 +121,11 @@ the same line is not repeated within 6 hours. `dispatch --at ...` still works fo
 To keep the dev worker off the subscription while other jobs need it, set local-time windows:
 `"dispatch_hours": ["14:00-19:45"]`. Outside them `watch` only refreshes the board.
 
+To take a project's issues off crew altogether (you build them yourself), run `crew pause on --note "<why>"`
+in its checkout. Unlike `crew lease`, it never expires. No new dev worker starts (no builds, fix, sync or PM
+rounds), running workers finish, and the board, news, brief and review routines carry on. `crew pause off`
+resumes it, and `crew pause status` shows which state it is in.
+
 - **macOS:** a launchd user agent in `~/Library/LaunchAgents`.
 - **Windows:** a Task Scheduler task under `\crew\`, using S4U, Limited, `IgnoreNew` and an
   explicit execution limit.
