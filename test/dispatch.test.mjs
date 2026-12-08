@@ -135,6 +135,37 @@ test("no commits: issue goes to blocked with the reason, no push, no PR", async 
   assert.ok(w.calls.some((c) => c.line.startsWith("gh issue comment 1") && /ambiguous/.test(c.input)));
 });
 
+test("no commits on a rebuild while the issue's agent PR is open: back to in-review on that PR, not needs-jk (#954)", async () => {
+  const root = tmpRoot();
+  const l0 = loadLedger(root);
+  // The draft's repair finding was already handled, so step 1 starts no fix round and the `ready` label rebuilds.
+  l0.issues[1] = { attempts: 1, builds: 1, cost: 1.2, pr: 985, fix_rounds: 1, syncs: 0, review_keys: ["draft:v3:head985", "c1"], last_push_at: "2026-11-08T09:00:00Z", draft_why: "work not finished" };
+  saveLedger(root, l0);
+  const pr = { number: 985, title: "t", headRefName: "agent/1-add-a-slugify-helper", url: "p985", isDraft: true, mergeable: "MERGEABLE", headRefOid: "head985", statusCheckRollup: [], files: [{ path: "wiki/x.md" }], updatedAt: "2026-11-08T09:00:00Z" };
+  const w = world({ commits: 0, openPrs: [pr], stream: streamOk({ ...REPORT, status: "cannot", remaining: "Merge PR #985 on green to close #1." }) });
+  const r = await runDispatch({ root, config, run: w.run, runStream: w.runStream, now: NOW });
+  assert.equal(r.action, "kept-pr");
+  assert.equal(r.pr, 985);
+  assert.ok(!w.calls.some((c) => c.line.includes("--add-label needs-jk")));
+  assert.ok(w.calls.some((c) => c.line.startsWith("gh issue edit 1 --repo jk/proj --add-label in-review")));
+  assert.ok(!w.calls.some((c) => c.line.startsWith("gh pr create")));
+  const e = loadLedger(root).issues[1];
+  assert.equal(e.pr, 985);
+  assert.equal(e.attempts, 1, "a build that added nothing is not counted");
+  assert.equal(e.builds, 1);
+  assert.equal(e.fix_rounds, 1);
+  assert.deepEqual(e.review_keys, ["c1"], "the draft gets its re-test round again");
+  assert.equal(e.last_push_at, "2026-11-08T09:00:00Z");
+});
+
+test("no commits with no open PR for the issue still goes to the owner", async () => {
+  const other = { number: 50, title: "t", headRefName: "agent/7-other", url: "p50", isDraft: false, mergeable: "MERGEABLE", headRefOid: "h50", statusCheckRollup: [], files: [{ path: "x.md" }], updatedAt: "2026-11-08T09:00:00Z" };
+  const w = world({ commits: 0, openPrs: [other], stream: streamOk({ ...REPORT, status: "cannot", remaining: "The spec is ambiguous." }) });
+  const r = await runDispatch({ root: tmpRoot(), config, run: w.run, runStream: w.runStream, now: NOW });
+  assert.equal(r.action, "failed");
+  assert.ok(w.calls.some((c) => c.line.includes("--add-label needs-jk")));
+});
+
 test("timeout with no result: charged at the cap, marked in the PR", async () => {
   const root = tmpRoot();
   const w = world({ stream: { code: null, signal: "SIGINT", timedOut: "wall", stderr: "", stdout: "" } });
