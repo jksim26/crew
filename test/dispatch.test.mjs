@@ -589,6 +589,11 @@ test("cargo allow_bash entries also run against a crate in a subfolder, in Bash 
   assert.match(prompt, /`cargo test --manifest-path rust\/Cargo\.toml`/);
   assert.match(prompt, /only thing you could not do is run a check crew does not let you run here, report status "done"/);
   assert.doesNotMatch(buildTaskPrompt({ config: normalize({ repo: "a/b", owner_login: "a" }), issue: { number: 3, title: "T", body: "x", url: "u" } }), /Build\/check commands/);
+  const lim = buildTaskPrompt({ config: normalize({ repo: "a/b", owner_login: "a", protected_paths: ["x/*"], protected_draft: false, caps: { max_turns: 60, wall_min: 60, idle_min: 40 } }), issue: { number: 3, title: "T", body: "x", url: "u" }, budget: 4.5 });
+  assert.match(lim, /stops at 60 turns, \$4\.50 spend or 60 minutes \(40 with no output\)/);
+  assert.match(lim, /sends the PR to the project's own PR gate/);
+  assert.match(lim, /say so in "remaining" so the owner can fix the setup/);
+  assert.match(buildTaskPrompt({ config: normalize({ repo: "a/b", owner_login: "a", protected_paths: ["x/*"] }), issue: { number: 3, title: "T", body: "x", url: "u" } }), /makes the PR a draft for the owner/);
 });
 
 test("cargo in a nested workspace: rust/rt/Cargo.toml is found and each member gets an exact -p form (#1014)", async () => {
